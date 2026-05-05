@@ -8,7 +8,7 @@ test via ```python -m http.server``` and open as ```http://localhost:8000/```.
 
 - [x] randomize featured artist on page refresh
     - [x] info bar displaying artist details
-    - [ ] auto-play random songs/recordings from artist
+    - [x] auto-play random songs/recordings from artist
     - [x] set up file/form structure for artist data
 
 - [x] create cooler background gradient

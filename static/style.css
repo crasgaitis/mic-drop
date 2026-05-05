@@ -1118,3 +1118,13 @@ body {
     .artist-info-bar { animation: none; }
     .avatar-placeholder { animation: none; }
 }
+
+#youtubePlayer {
+    position: fixed;
+    bottom: 10px;
+    right: 10px;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
+}

@@ -4,60 +4,171 @@ class ArtistManager {
         this.currentArtist = null;
         this.currentTrackIndex = 0;
         this.isPlaying = false;
-        this.audioPlayer = document.getElementById('audioPlayer');
-        this.initializeAudio();
+        this.playlistTracks = [];
+        this.currentTrack = null;
+        this.player = null;
+        this.playerReady = false;
+        this.pendingPlay = false;
+        this.pendingPlaylistId = null;
+        this.progressInterval = null;
+        this.currentPlaylistId = null;
+        
+        this.initializeYouTubeAPI();
     }
 
-async fetchArtists() {
-    try {
-        console.log('fetching artists from sheets...');
+    initializeYouTubeAPI() {
+        const tag = document.createElement('script');
+        tag.src = 'https://www.youtube.com/iframe_api';
+        const firstScriptTag = document.getElementsByTagName('script')[0];
+        firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
 
-        const sheetId = '1yGbQDRr-L_K4Wm2QRp8iE3bBK5CoOo868CLDPwvvBJw';
-        const gid = '783542516';
-
-        const url = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&gid=${gid}`;
-
-        console.log('using gviz endpoint:', url);
-
-        const response = await fetch(url);
-
-        if (!response.ok) {
-            throw new Error(`http error! status: ${response.status}`);
-        }
-
-        const csvText = await response.text();
-
-        console.log('CSV received');
-        console.log(csvText.slice(0, 200));
-
-        this.parseCSV(csvText);
-
-        if (this.artists.length === 0) {
-            throw new Error('no artists parsed');
-        }
-
-        console.log(`Loaded ${this.artists.length} artists`);
-
-        this.selectRandomArtist();
-        this.updateUI();
-
-    } catch (error) {
-        console.error('sheets fetch failed:', error);
+        window.onYouTubeIframeAPIReady = () => {
+            console.log('YouTube API Ready');
+            this.createPlayer();
+        };
     }
-}
+
+    createPlayer() {
+        this.player = new YT.Player('youtubePlayer', {
+            height: '1',
+            width: '1',
+            playerVars: {
+                'autoplay': 0,
+                'controls': 0,
+                'disablekb': 1,
+                'fs': 0,
+                'modestbranding': 1,
+                'rel': 0,
+                'showinfo': 0,
+                'iv_load_policy': 3
+            },
+            events: {
+                'onReady': (event) => this.onPlayerReady(event),
+                'onStateChange': (event) => this.onPlayerStateChange(event),
+                'onError': (event) => this.onPlayerError(event)
+            }
+        });
+    }
+
+    onPlayerReady(event) {
+        console.log('Player ready');
+        this.playerReady = true;
+        
+        if (this.pendingPlaylistId) {
+            const playlistId = this.pendingPlaylistId;
+            this.pendingPlaylistId = null;
+            this.loadPlaylistIntoPlayer(playlistId);
+        }
+        
+        if (this.pendingPlay && this.currentPlaylistId) {
+            this.pendingPlay = false;
+            this.play();
+        }
+    }
+
+    onPlayerStateChange(event) {
+        switch(event.data) {
+            case YT.PlayerState.ENDED:
+                console.log('Track ended');
+                this.playNextTrack();
+                break;
+            case YT.PlayerState.PLAYING:
+                this.isPlaying = true;
+                document.getElementById('playBtn').textContent = '⏸';
+                this.startProgressUpdate();
+                this.updateTrackInfoFromPlayer();
+                break;
+            case YT.PlayerState.PAUSED:
+                this.isPlaying = false;
+                document.getElementById('playBtn').textContent = '▶';
+                this.stopProgressUpdate();
+                break;
+            case YT.PlayerState.BUFFERING:
+                console.log('Buffering...');
+                document.getElementById('songTitle').textContent = 'Loading...';
+                break;
+            case YT.PlayerState.CUED:
+                console.log('Video cued');
+                break;
+        }
+    }
+
+    onPlayerError(event) {
+        console.error('Player error:', event.data);
+        document.getElementById('songTitle').textContent = 'Track unavailable, skipping...';
+        setTimeout(() => this.playNextTrack(), 2000);
+    }
+
+    startProgressUpdate() {
+        this.stopProgressUpdate();
+        this.progressInterval = setInterval(() => {
+            this.updateProgressBar();
+        }, 500);
+    }
+
+    stopProgressUpdate() {
+        if (this.progressInterval) {
+            clearInterval(this.progressInterval);
+            this.progressInterval = null;
+        }
+    }
+
+    updateProgressBar() {
+        if (this.player && this.playerReady) {
+            try {
+                const currentTime = this.player.getCurrentTime();
+                const duration = this.player.getDuration();
+                if (duration > 0) {
+                    const progress = (currentTime / duration) * 100;
+                    document.getElementById('progressFill').style.width = progress + '%';
+                }
+            } catch (e) {}
+        }
+    }
+
+    async fetchArtists() {
+        try {
+            console.log('Fetching artists...');
+
+            const sheetId = '1yGbQDRr-L_K4Wm2QRp8iE3bBK5CoOo868CLDPwvvBJw';
+            const gid = '783542516';
+            const url = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&gid=${gid}`;
+
+            const response = await fetch(url);
+
+            if (!response.ok) {
+                throw new Error(`HTTP error! status: ${response.status}`);
+            }
+
+            const csvText = await response.text();
+            console.log('CSV received:', csvText.slice(0, 300));
+
+            this.parseCSV(csvText);
+
+            if (this.artists.length === 0) {
+                throw new Error('No artists parsed');
+            }
+
+            console.log(`Loaded ${this.artists.length} artists`);
+            this.selectRandomArtist();
+
+        } catch (error) {
+            console.error('Fetch failed:', error);
+            document.getElementById('artistName').textContent = 'Error';
+            document.getElementById('songTitle').textContent = 'Failed to load';
+        }
+    }
 
     parseCSV(csvText) {
-        const rows = csvText.split('\n')
-            .map(r => r.trim())
-            .filter(r => r.length > 0);
+        const rows = csvText.split('\n').map(r => r.trim()).filter(r => r.length > 0);
 
         if (rows.length < 2) {
-            console.error('csv has no data rows');
+            console.error('No data rows');
             return;
         }
 
         const headers = this.parseCSVLine(rows[0]);
-        console.log('headers found:', headers);
+        console.log('Headers:', headers);
 
         this.artists = [];
 
@@ -74,8 +185,6 @@ async fetchArtists() {
                 console.log(`Added: ${artist['Artist Name']}`);
             }
         }
-
-        console.log(`parsed ${this.artists.length} artists from CSV`);
     }
 
     parseCSVLine(line) {
@@ -106,84 +215,110 @@ async fetchArtists() {
         return result;
     }
 
-    selectRandomArtist() {
+    async selectRandomArtist() {
         if (this.artists.length === 0) {
-            console.error('No artists available!');
+            console.error('No artists!');
             return;
         }
         
         this.currentArtist = this.artists[Math.floor(Math.random() * this.artists.length)];
-        console.log(`🎤 Selected: ${this.currentArtist['Artist Name']} (${this.currentArtist['Real Name']})`);
+        console.log(`Selected: ${this.currentArtist['Artist Name']}`);
         
-        this.loadPlaylistTracks();
+        document.getElementById('artistName').textContent = this.currentArtist['Artist Name'] || 'Unknown';
+        document.getElementById('artistRealName').textContent = this.currentArtist['Real Name'] || '—';
+        document.getElementById('songTitle').textContent = 'Loading playlist...';
+        
+        await this.loadPlaylistTracks();
     }
 
-    loadPlaylistTracks() {
-        this.currentTrackIndex = 0;
-        this.loadRandomTrack();
+    extractPlaylistId(url) {
+        if (!url) return null;
+        const match = url.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+        return match ? match[1] : null;
     }
 
-    loadRandomTrack() {
-        if (!this.currentArtist) return 'No track';
+    async loadPlaylistTracks() {
+        if (!this.currentArtist) return;
         
-        const sampleTracks = [
-            `${this.currentArtist['Artist Name']} - song name here`,
-        ];
+        const playlistUrl = this.currentArtist['Original Playlist'] || 
+                           this.currentArtist['Cover Playlist'];
         
-        this.currentTrackIndex = Math.floor(Math.random() * sampleTracks.length);
-        return sampleTracks[this.currentTrackIndex];
-    }
-
-    initializeAudio() {
-        this.audioPlayer.addEventListener('ended', () => {
-            this.playNextTrack();
-        });
+        console.log('Playlist URL:', playlistUrl);
         
-        this.audioPlayer.addEventListener('timeupdate', () => {
-            this.updateProgressBar();
-        });
-
-        this.audioPlayer.crossOrigin = 'anonymous';
-    }
-
-    updateProgressBar() {
-        if (this.audioPlayer.duration) {
-            const progress = (this.audioPlayer.currentTime / this.audioPlayer.duration) * 100;
-            document.getElementById('progressFill').style.width = progress + '%';
+        if (!playlistUrl) {
+            document.getElementById('songTitle').textContent = 'No playlist available';
+            return;
+        }
+        
+        const playlistId = this.extractPlaylistId(playlistUrl);
+        
+        if (playlistId) {
+            console.log('Playlist ID:', playlistId);
+            this.loadPlaylistIntoPlayer(playlistId);
+        } else {
+            document.getElementById('songTitle').textContent = 'Invalid playlist URL';
         }
     }
 
-    playNextTrack() {
-        this.loadRandomTrack();
-        this.updateUI();
-        this.play();
-    }
-
-    play() {
-        if (!this.currentArtist) {
-            console.warn('No artist selected');
+    loadPlaylistIntoPlayer(playlistId) {
+        this.currentPlaylistId = playlistId;
+        
+        if (!this.playerReady) {
+            console.log('Player not ready, queuing...');
+            this.pendingPlaylistId = playlistId;
             return;
         }
 
-        this.isPlaying = true;
-        document.getElementById('playBtn').textContent = '⏸';
+        console.log('Loading playlist:', playlistId);
         
-        const audioUrl = this.currentArtist['Audio URL'];
-        if (audioUrl) {
-            this.audioPlayer.src = audioUrl;
-            this.audioPlayer.play()
-                .catch(err => console.error('Playback error:', err));
-            console.log('▶ Playing:', audioUrl);
-        } else {
-            console.warn('No audio URL for this artist');
+        this.player.cuePlaylist({
+            list: playlistId,
+            listType: 'playlist',
+            index: 0
+        });
+
+        document.getElementById('songTitle').textContent = 'Ready - Click play!';
+        document.getElementById('trackType').textContent = 'Playlist loaded';
+    }
+
+    play() {
+        if (!this.playerReady) {
+            this.pendingPlay = true;
+            document.getElementById('songTitle').textContent = 'Loading player...';
+            return;
+        }
+
+        if (!this.currentPlaylistId) {
+            document.getElementById('songTitle').textContent = 'No playlist';
+            return;
+        }
+
+        try {
+            const state = this.player.getPlayerState();
+            
+            if (state === YT.PlayerState.PAUSED) {
+                this.player.playVideo();
+            } else if (state === YT.PlayerState.CUED || state === -1) {
+                this.player.setShuffle(true);
+                const playlist = this.player.getPlaylist();
+                const len = playlist ? playlist.length : 1;
+                const randomIndex = Math.floor(Math.random() * len);
+                this.player.playVideoAt(randomIndex);
+            } else {
+                this.player.playVideo();
+            }
+        } catch (e) {
+            console.error('Play error:', e);
+            this.player.playVideo();
         }
     }
 
     pause() {
+        if (this.player && this.playerReady) {
+            this.player.pauseVideo();
+        }
         this.isPlaying = false;
         document.getElementById('playBtn').textContent = '▶';
-        this.audioPlayer.pause();
-        console.log('⏸ Paused');
     }
 
     togglePlayback() {
@@ -194,30 +329,44 @@ async fetchArtists() {
         }
     }
 
-    updateUI() {
-        const artistName = document.getElementById('artistName');
-        const artistRealName = document.getElementById('artistRealName');
-        const songTitle = document.getElementById('songTitle');
-        const trackType = document.getElementById('trackType');
-        
-        if (this.currentArtist) {
-            const trackName = this.loadRandomTrack();
-            
-            artistName.textContent = this.currentArtist['Artist Name'];
-            artistRealName.textContent = this.currentArtist['Real Name'] || '—';
-            songTitle.textContent = trackName;
-            trackType.textContent = 'Original Recording';
-            
-            console.log(`✓ UI Updated: ${this.currentArtist['Artist Name']}`);
+    playNextTrack() {
+        if (this.player && this.playerReady) {
+            try {
+                this.player.nextVideo();
+            } catch (e) {
+                console.error('Next track error:', e);
+            }
         }
     }
 
-    refreshArtist() {
-        console.log('Refreshing artist...');
+    updateTrackInfoFromPlayer() {
+        if (!this.player || !this.playerReady) return;
+        
+        setTimeout(() => {
+            try {
+                const videoData = this.player.getVideoData();
+                if (videoData && videoData.title) {
+                    document.getElementById('songTitle').textContent = videoData.title;
+                    console.log('Now playing:', videoData.title);
+                    
+                    const playlist = this.player.getPlaylist();
+                    const currentIndex = this.player.getPlaylistIndex();
+                    if (playlist) {
+                        document.getElementById('trackType').textContent = 
+                            `Track ${currentIndex + 1} of ${playlist.length}`;
+                    }
+                }
+            } catch (e) {}
+        }, 500);
+    }
+
+    async refreshArtist() {
+        console.log('Refreshing...');
         this.pause();
-        this.selectRandomArtist();
-        this.updateUI();
-        this.play();
+        this.stopProgressUpdate();
+        this.currentPlaylistId = null;
+        document.getElementById('progressFill').style.width = '0%';
+        await this.selectRandomArtist();
     }
 }
 
@@ -259,104 +408,53 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     const notesContainer = document.getElementById('notesContainer');
-    const noteSymbols = ['♪', '♫', '♬', '♩', '𝄞'];
-    const notes = [];
+    if (notesContainer) {
+        const noteSymbols = ['♪', '♫', '♬', '♩', '𝄞'];
+        const notes = [];
 
-    function getResponsiveNoteCount() {
-        const width = window.innerWidth;
-        if (width < 480) return 12;
-        if (width < 768) return 18;
-        return 25;
-    }
-
-    function isInCenter(x, y) {
-        const centerX = 50;
-        const centerY = 50;
-        const exclusionRadius = 25;
-        const distance = Math.sqrt(Math.pow(x - centerX, 2) + Math.pow(y - centerY, 2));
-        return distance < exclusionRadius;
-    }
-
-    function createNotes() {
-        if (!notesContainer) return;
-        
-        notesContainer.innerHTML = '';
-        notes.length = 0;
-
-        const count = getResponsiveNoteCount();
-        
-        for (let i = 0; i < count; i++) {
-            const note = document.createElement('div');
-            note.className = 'music-note';
-            note.textContent = noteSymbols[Math.floor(Math.random() * noteSymbols.length)];
+        function createNotes() {
+            notesContainer.innerHTML = '';
+            notes.length = 0;
+            const count = window.innerWidth < 768 ? 15 : 25;
             
-            let x, y;
-            let attempts = 0;
-            do {
-                x = Math.random() * 85 + 7.5;
-                y = Math.random() * 85 + 7.5;
-                attempts++;
-            } while (isInCenter(x, y) && attempts < 50);
-            
-            note.style.left = x + '%';
-            note.style.top = y + '%';
-            note.style.transform = `rotate(${Math.random() * 30 - 15}deg)`;
-            
-            notesContainer.appendChild(note);
-            notes.push({ element: note });
-        }
-    }
-
-    function flashNote() {
-        if (notes.length === 0) return;
-        
-        const randomIndex = Math.floor(Math.random() * notes.length);
-        const note = notes[randomIndex];
-        
-        note.element.classList.add('flash');
-        
-        setTimeout(() => {
-            note.element.classList.remove('flash');
-        }, 400 + Math.random() * 400);
-    }
-
-    function startFlashing() {
-        setInterval(() => {
-            const flashCount = Math.floor(Math.random() * 3) + 1;
-            for (let i = 0; i < flashCount; i++) {
-                setTimeout(flashNote, Math.random() * 400);
+            for (let i = 0; i < count; i++) {
+                const note = document.createElement('div');
+                note.className = 'music-note';
+                note.textContent = noteSymbols[Math.floor(Math.random() * noteSymbols.length)];
+                
+                let x = Math.random() * 85 + 7.5;
+                let y = Math.random() * 85 + 7.5;
+                
+                note.style.left = x + '%';
+                note.style.top = y + '%';
+                note.style.transform = `rotate(${Math.random() * 30 - 15}deg)`;
+                
+                notesContainer.appendChild(note);
+                notes.push({ element: note });
             }
-        }, 700);
+        }
+
+        function flashNote() {
+            if (notes.length === 0) return;
+            const note = notes[Math.floor(Math.random() * notes.length)];
+            note.element.classList.add('flash');
+            setTimeout(() => note.element.classList.remove('flash'), 500);
+        }
+
+        createNotes();
+        setInterval(flashNote, 700);
+        window.addEventListener('resize', () => setTimeout(createNotes, 250));
     }
-
-    createNotes();
-    startFlashing();
-
-    let resizeTimeout;
-    window.addEventListener('resize', () => {
-        clearTimeout(resizeTimeout);
-        resizeTimeout = setTimeout(createNotes, 250);
-    });
 
     const micAssembly = document.querySelector('.mic-assembly');
-
     if (micAssembly) {
         document.addEventListener('mousemove', (e) => {
             if (window.innerWidth < 768) return;
-            
-            const centerX = window.innerWidth / 2;
-            const centerY = window.innerHeight / 2;
-            
-            const mouseX = (e.clientX - centerX) / 20;
-            const mouseY = (e.clientY - centerY) / 25;
-            
+            const mouseX = (e.clientX - window.innerWidth / 2) / 20;
+            const mouseY = (e.clientY - window.innerHeight / 2) / 25;
             micAssembly.style.transform = `rotateY(${mouseX}deg) rotateX(${-mouseY}deg)`;
-        });
-
-        document.addEventListener('mouseleave', () => {
-            micAssembly.style.transform = 'rotateY(0deg) rotateX(0deg)';
         });
     }
     
-    console.log('ready!');
+    console.log('Ready!');
 });
